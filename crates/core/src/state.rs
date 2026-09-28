@@ -64,12 +64,13 @@ impl StateStore {
         let config = Self::open_config(config_path.as_ref())?;
         let state_path = state_path.as_ref().to_path_buf();
         let state = Self::open_state(&state_path)?;
-        Self::repair_state_cache(&config, &state, &state_path)?;
-        Ok(Self {
+        let store = Self {
             config: Arc::new(Mutex::new(config)),
             state: Arc::new(Mutex::new(state)),
             evicted: Arc::new(AtomicU64::new(0)),
-        })
+        };
+        store.repair_state_cache(&state_path)?;
+        Ok(store)
     }
 
     fn open_config(path: &Path) -> Result<Connection, StateError> {
@@ -140,17 +141,21 @@ impl StateStore {
     /// large number of rows from an oversized file, compacts it once.
     ///
     /// This never deletes the newest data to shrink the file: the only rows
-    /// removed are those the backlog cap considers stale overflow.
-    fn repair_state_cache(
-        config: &Connection,
-        state: &Connection,
-        state_path: &Path,
-    ) -> Result<(), StateError> {
-        let max_pending = Self::configured_max_queue_size(config);
+    fn repair_state_cache(&self, state_path: &Path) -> Result<(), StateError> {
+        let max_pending = {
+            let config = self.lock_config()?;
+            Self::configured_max_queue_size(&config)
+        };
+        let state = self.lock_state()?;
         let mut evicted = 0usize;
-        for target_id in Self::target_ids(state)? {
+        for target_id in Self::target_ids(&state)? {
             evicted =
-                evicted.saturating_add(Self::trim_target_backlog(state, &target_id, max_pending)?);
+                evicted.saturating_add(Self::trim_target_backlog(&state, &target_id, max_pending)?);
+        }
+        if evicted > 0 {
+            // Startup trimming is backlog overflow like any other, so it must
+            // show up in the same `dropped` counter the UI reads.
+            self.evicted.fetch_add(evicted as u64, Ordering::Relaxed);
         }
         if evicted >= STATE_CACHE_COMPACTION_MIN_EVICTIONS
             && Self::state_cache_size(state_path) > MAX_STATE_CACHE_BYTES
@@ -798,6 +803,8 @@ mod tests {
 
         // The configured cap is enforced, and it is the newest rows that survive.
         assert_eq!(store.count_target_status("target", "pending").unwrap(), cap);
+        // Startup trimming is reported through the same counter as runtime overflow.
+        assert_eq!(store.evicted_total(), (inserted - cap) as u64);
         let (_, oldest_kept) = store.claim_next_target("target").unwrap().unwrap();
         assert_eq!(marker(&oldest_kept), (inserted - cap) as u64);
         // A large trim compacts the rebuildable cache instead of emptying it.
