@@ -20,7 +20,13 @@
 - 启动修复策略调整：原实现「缓存超过 64 MiB 就 `DELETE FROM upload_deliveries`」会无差别清空待上传数据（含最新数据）。现改为按 `max_queue_size` 裁剪积压，只有当一次裁剪淘汰 ≥1000 行且文件仍 >64 MiB 时才压缩（`wal_checkpoint(TRUNCATE)` + `VACUUM`）；既不再为新数据丢弃数据，也能让旧版本遗留的数 GB 缓存在首次启动时收敛。
 - 新增回归测试 5 个：领取单行并置 `in_flight`（不影响其他行）、FIFO 淘汰与计数、device_id 过滤取消、跨 target 全部 ACK 才算完成、启动裁剪 + 压缩；`crates/core/tests/phase1.rs` 的既有用例改用新 API。
 
-验证：`cargo fmt --all --check`、`cargo check --workspace --all-targets`、`cargo test --workspace --no-fail-fast`、`app/ui` `npm run build`、正式 Release 重建与启动存活检查（结果见本轮提交说明）。
+验证：`cargo fmt --all -- --check` PASS；`cargo check --workspace --all-targets` PASS；`cargo test --workspace --no-fail-fast` PASS（Core 8 单元 + phase1 15 + phase175c 12 + phase2a 3 + phase2b 3 + Windows 16，1 个 real-backend smoke 按既有约定 ignore）；`app/ui` `npm run build` PASS；`scripts/build-release.ps1` 重建出 0.2.5 的 `RemoteEnvCollector.exe` 与 `RemoteEnvCollector-Setup.exe`。
+
+真实数据实测（新增 `crates/core/tests/state_cache_repair.rs`，环境变量驱动、默认 `#[ignore]`，对生产缓存的可丢弃副本运行）：
+
+- 缓存 2,588,106,376 B / 172,342 行 / 载荷 1018 MiB → 启动修复后 9,703,424 B / `pending` 1000（= `max_queue_size`），`dropped` 如实报告 171,338，修复耗时 11.3 s（同一份 2.41 GB / 171,281 行数据另一次为 28.8 s，差异来自 WAL 大小与磁盘缓存）。
+- 200 次 `claim_next_target` 最慢 1.1–11.9 ms，`pending` 精确减少 200（每次只动返回的那一行）。
+- 探针进程峰值私有内存 12.7 MB、峰值工作集 17.2 MB；修复前同一份数据在应用内实测峰值为 6,819 MB。
 
 ### Tray auto-start `--tray` (2026-08-30)
 
