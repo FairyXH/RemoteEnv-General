@@ -52,7 +52,7 @@ Release capability grants `core:event:default` to the `main` window so the React
 
 ## 故障日志
 
-当前版本把结构化运行状态显示在主界面，包括服务器连接、队列计数、扫描耗时、成功/失败计数和可读的采集错误。采集错误不会打印认证令牌、Cookie 或 Authorization header。运行日志写入 `%APPDATA%\com.remoteenv.collector\logs\collector.log`，最多保留最近 5 MB，超过后轮转为 `collector.log.1`；日志至少记录启动、服务器连接请求、扫描成功/失败和采集服务关键错误。收集故障信息时请提供应用版本、Windows 版本、主界面状态和复现时间；不要发送 `state.sqlite3`、新增加的 `state_cache.sqlite3`，或包含令牌的配置内容。用户配置库（`state.sqlite3`）保持整洁，仅含配置与持久状态；状态缓存库（`state_cache.sqlite3`）可随时由程序自动重建，损坏时直接删除重建即可，不会影响用户配置。
+当前版本把结构化运行状态显示在主界面，包括服务器连接、队列计数、扫描耗时、成功/失败计数和可读的采集错误。待上传积压按每个 server profile 的 `max_queue_size` 上限收敛：超过上限时优先淘汰最旧的待上传记录，累计淘汰数显示为「超限丢弃」，避免服务端长时间不可达时状态缓存无限增长。采集错误不会打印认证令牌、Cookie 或 Authorization header。运行日志写入 `%APPDATA%\com.remoteenv.collector\logs\collector.log`，最多保留最近 5 MB，超过后轮转为 `collector.log.1`；日志至少记录启动、服务器连接请求、扫描成功/失败和采集服务关键错误。收集故障信息时请提供应用版本、Windows 版本、主界面状态和复现时间；不要发送 `state.sqlite3`、`state_cache.sqlite3`，或包含令牌的配置内容。用户配置库（`state.sqlite3`）保持整洁，仅含配置与持久状态；状态缓存库（`state_cache.sqlite3`）可随时由程序自动重建，损坏时直接删除重建即可，不会影响用户配置。0.2.5 起，启动时会按 `max_queue_size` 裁剪历史遗留的超量积压并压缩文件，因此旧版本留下的数 GB 缓存会在首次启动时自动收敛，无需手工删除。
 
 ## 验收命令
 

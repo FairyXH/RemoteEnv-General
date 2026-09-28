@@ -2,6 +2,26 @@
 
 ## Unreleased
 
+### 修复状态缓存整表加载导致的内存暴涨（2026-09-28）
+
+用户报告桌面端 `remote-env-desktop.exe` 持续占用数 GB 内存。实测数据与定位过程：
+
+- 现场：进程私有内存在空闲期约 300 MB，爆发峰值稳定在 **6,812 / 6,818 / 6,818 / 6,818 / 6,819 MB**（5 次独立爆发，离散度 <0.1%）；单次爆发在 38–115 s 内从约 300 MB 单调涨到峰值，CPU 满 1 核，句柄数（6,400–6,420）与线程数（150–156）平稳；爆发期间日志文件 4 分钟无写入。
+- 根因：`UploadDispatcher::claim_next()` 调用 `StateStore::pending_target()`，后者以 `SELECT id,envelope_json FROM upload_deliveries WHERE target_id=?1 AND status='pending' ORDER BY id`（**无 `LIMIT`**）读取全部待上传行，`collect` 成 `Vec<(i64, EnvironmentEnvelope)>`，再由 `claim_next()` 取 `.into_iter().next()` 只用第一条。对活动数据库执行同一条 SQL 的实测结果为 171,746 行、**1016 MiB** JSON，仅materialize 成字符串列表即占用 1.9 GB RSS；`EnvironmentEnvelope.data` 是 `serde_json::Value`，解析树再膨胀 3–5 倍，因此每次调用产生 5–7 GB 瞬时分配。该调用持有进程级 `Mutex<Connection>`，期间所有其他 DB 操作（含状态日志）被阻塞。
+- 放大条件：`scan_interval_seconds` 为 1 且服务端长期 `Reconnecting`（日志 5,412 次 Reconnecting / 189 次 Ready，0 条 completed），`upload_deliveries` 积压 171,756 行且 100% 为 `pending`，最旧记录约 10 天前；`state_cache.sqlite3` 2.46 GB + `-wal` 2.47 GB。配置项 `max_queue_size` 在 `upload_deliveries` 路径上从未被读取，`cleanup_state_cache()` 只清理 `completed`/`cancelled`，`pending` 永不回收。
+
+修复内容：
+
+- `StateStore::claim_next_target()`：用单条 `UPDATE upload_deliveries SET status='in_flight' WHERE id=(SELECT id ... LIMIT 1) RETURNING id,envelope_json` 原子领取并置位，热路径恒定 O(1)；`UploadDispatcher::claim_next()` 直接调用它，不再分开 select/claim。
+- `StateStore::next_pending()` + `UploadQueue::claim_next()`：兼容队列路径同样改为 `LIMIT 1` 原子领取，不再把整个 `upload_queue` 读进内存。
+- `cancel_target_except_device()` / `cancel_target_device()`：device_id 过滤下推到 SQL（`json_extract(envelope_json,'$.device_id')`），不再加载全部 pending/in_flight 行。
+- `delivery_status()` / `event_complete()`：改为定点 SQL 查询；删除 `target_envelopes()` 与 `all_delivery_envelopes()`（后者原本加载整张表，所有状态、所有 target）。
+- 积压上限落地：`enqueue_target(target_id, envelope, max_queue_size)` 按每个 target 的 `max_queue_size` 淘汰最旧的待上传行，累计淘汰数通过 `StateStore::evicted_total()` 暴露为 `RuntimeStatus.dropped`，UI 状态栏显示为「超限丢弃」。`cleanup_state_cache()` 与 UI 清理按钮按同一上限收敛 `completed`/`cancelled` 历史，并执行 `wal_checkpoint(TRUNCATE)` + `VACUUM`。
+- 启动修复策略调整：原实现「缓存超过 64 MiB 就 `DELETE FROM upload_deliveries`」会无差别清空待上传数据（含最新数据）。现改为按 `max_queue_size` 裁剪积压，只有当一次裁剪淘汰 ≥1000 行且文件仍 >64 MiB 时才压缩（`wal_checkpoint(TRUNCATE)` + `VACUUM`）；既不再为新数据丢弃数据，也能让旧版本遗留的数 GB 缓存在首次启动时收敛。
+- 新增回归测试 5 个：领取单行并置 `in_flight`（不影响其他行）、FIFO 淘汰与计数、device_id 过滤取消、跨 target 全部 ACK 才算完成、启动裁剪 + 压缩；`crates/core/tests/phase1.rs` 的既有用例改用新 API。
+
+验证：`cargo fmt --all --check`、`cargo check --workspace --all-targets`、`cargo test --workspace --no-fail-fast`、`app/ui` `npm run build`、正式 Release 重建与启动存活检查（结果见本轮提交说明）。
+
 ### Tray auto-start `--tray` (2026-08-30)
 
 - 新增自启动参数 `--tray`：以该参数启动时主窗口保持隐藏，程序驻留系统托盘并自动开始采集；托盘菜单仍可「打开主窗口/启动/停止/退出」。

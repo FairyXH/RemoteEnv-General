@@ -63,6 +63,21 @@ Event completion is target-scoped: an event is complete only when every selected
 
 `crates/core/tests/phase175c.rs` drives the live `RuntimeSupervisor -> DispatcherSupervisor -> ServerWorker` chain against independent A/B listeners. It verifies dual readiness, identical event envelopes, target-local recovery, Single-to-Multi and Multi-to-Single transitions, profile replacement/removal, rate-limit isolation, heartbeat observation, missing-pong reconnect, ACK isolation, and authentication blocking. The phase is Complete after the local gates and standalone Python real-backend verification passed.
 
+## Bounded delivery backlog and O(1) claim
+
+The upload hot path is `ServerWorker -> UploadDispatcher::claim_next -> StateStore::claim_next_target`, and it must stay O(1) no matter how large the backlog is. `claim_next_target` performs the select and the `pending -> in_flight` transition in one statement:
+
+```sql
+UPDATE upload_deliveries SET status='in_flight'
+ WHERE id=(SELECT id FROM upload_deliveries
+            WHERE target_id=?1 AND status='pending' ORDER BY id LIMIT 1)
+ RETURNING id,envelope_json
+```
+
+Earlier revisions selected **every** pending row for the target into a `Vec<(i64, EnvironmentEnvelope)>` and took only its first element. Because `EnvironmentEnvelope.data` is a `serde_json::Value`, the parsed tree costs several times the stored JSON: a 171,746-row backlog (1016 MiB of JSON) produced a ~6.8 GB transient allocation on every delivery poll and held the process-wide `Mutex<Connection>` long enough to stall the whole application. Store helpers that answer a point question must therefore use SQL predicates (`json_extract(envelope_json,'$.device_id')`, `LIMIT 1`) rather than materialising candidate rows in Rust.
+
+Backlog growth is bounded per target by `max_queue_size`. `UploadDispatcher::persist_event` passes it to `enqueue_target`, which inserts and then drops the oldest pending overflow rows for that target; the cumulative eviction count is published as `RuntimeStatus.dropped`. `cleanup_state_cache` applies the same cap to retained `completed`/`cancelled` history on the hourly tick and from the UI action. Startup repairs an oversized cache by trimming the backlog to the cap, then compacting (`wal_checkpoint(TRUNCATE)` + `VACUUM`) only when a large trim left an oversized file — it never deletes the newest data to shrink the file.
+
 ## Phase 2-B Windows Bluetooth Collector
 
 Windows now has one unified Bluetooth collector: `BluetoothCollector -> BLE scanner + Classic Bluetooth scanner -> BluetoothSnapshot`. BLE uses WinRT `BluetoothLEAdvertisementWatcher` with active and extended advertisements, reliable callback collection, `Stop`, `RemoveReceived`, structured fields, and raw `DataSections()` preservation. Classic uses the native Bluetooth inquiry APIs. Runtime owns one Bluetooth worker, uses `scan_interval_seconds`, always collects (no enable/disable switch), retains a 120-second deduplicated rolling observation set, and routes each source snapshot into its own server-canonical envelope and independent ServerWorkers. A/B local fixtures cover identical envelopes, ACK isolation, disconnect recovery, and sequence preservation. Unknown raw AD sections use `source`, `ad_type`, and uppercase `data_hex`; scan responses are distinguished when Windows reports them. Real Windows counts are environment-dependent and are not used as the sole acceptance criterion.

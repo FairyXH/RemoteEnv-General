@@ -4,6 +4,18 @@
 
 Read this file, `ARCHITECTURE.md`, and `DEVELOPMENT.md` before changes. For transport work also read `PROTOCOL.md` and `WEBSOCKET.md`.
 
+## Current round: 修复状态缓存整表加载导致的内存暴涨（2026-09-28）
+
+Status: 已修复（Core + Windows Release 重建），回归测试与打包验证见 CHANGELOG。
+
+用户报告桌面端 `remote-env-desktop.exe` 持续占用数 GB 内存。实测定位到上传热路径的整表加载：
+
+- 现场：进程私有内存空闲约 300 MB，爆发峰值稳定在 6,812–6,819 MB（5 次独立爆发，离散度 <0.1%），单次爆发在 38–115 s 内单调涨到峰值，CPU 满 1 核，句柄/线程数平稳；爆发期间全局 DB 锁被独占，日志 4 分钟无输出。
+- 根因：`UploadDispatcher::claim_next()` → `StateStore::pending_target()` 用无 `LIMIT` 的 `SELECT` 读取**全部**待上传行并反序列化为 `Vec<(i64, EnvironmentEnvelope)>`，再取第一条。实测 171,746 行积压返回 1016 MiB JSON；`EnvironmentEnvelope.data` 是 `serde_json::Value`，解析树膨胀 3–5 倍，形成 5–7 GB 瞬时分配。
+- 放大条件：`scan_interval_seconds=1` + 服务端长期 `Reconnecting`，投递表积压 171,756 行（100% pending，最旧约 10 天），缓存文件 2.46 GB + WAL 2.47 GB；`max_queue_size` 在该路径未生效，`cleanup_state_cache` 只清理 `completed`/`cancelled`。
+- 修复：`claim_next_target()` 单语句原子领取（`UPDATE ... LIMIT 1 ... RETURNING`）；`next_pending()` 同理修复兼容队列；`cancel_target_*` 的 device_id 过滤下推 SQL；`delivery_status`/`event_complete` 改为定点 SQL 并删除 `target_envelopes`/`all_delivery_envelopes`；`enqueue_target` 落实每 target 的 `max_queue_size` 上限（淘汰最旧 pending，计数经 `RuntimeStatus.dropped` 显示）；启动修复改为「按上限裁剪 + 必要时压缩」，不再无差别清空待上传数据。
+- 详细改动、实测数据与验证命令见 `CHANGELOG.md` 与 `ARCHITECTURE.md` 的 "Bounded delivery backlog and O(1) claim"。
+
 ## Current round: Upload payload alignment with RemoteEnvServer API (2026-08-30)
 
 Status: Implemented, source-verified, and packaged into a fresh Windows Release.
