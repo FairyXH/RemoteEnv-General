@@ -32,6 +32,7 @@ type RuntimeStatus = {
   blocked: number;
   uploaded: number;
   failed: number;
+  dropped: number;
   wifi_snapshot: unknown | null;
   bluetooth_snapshot: unknown | null;
   cell_snapshot: unknown | null;
@@ -104,6 +105,7 @@ const initialStatus: RuntimeStatus = {
   blocked: 0,
   uploaded: 0,
   failed: 0,
+  dropped: 0,
   wifi_snapshot: null,
   bluetooth_snapshot: null,
   cell_snapshot: null,
@@ -1075,6 +1077,7 @@ function App() {
             服务器连接独立管理 · 待上传 {status.pending} · 发送中{" "}
             {status.in_flight} · 组合包成功 {status.uploaded} · 失败{" "}
             {status.failed}
+            {status.dropped > 0 ? ` · 超限丢弃 ${status.dropped}` : ""}
           </span>
         </div>
         <div className="actions">
