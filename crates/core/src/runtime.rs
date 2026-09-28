@@ -426,6 +426,9 @@ pub struct RuntimeStatus {
     pub blocked: usize,
     pub uploaded: u64,
     pub failed: u64,
+    /// Cumulative number of pending deliveries dropped by the per-target
+    /// backlog cap (`max_queue_size`) because a server stayed unreachable.
+    pub dropped: u64,
     pub wifi_snapshot: Option<serde_json::Value>,
     pub bluetooth_snapshot: Option<serde_json::Value>,
     pub cell_snapshot: Option<serde_json::Value>,
@@ -450,6 +453,7 @@ impl Default for RuntimeStatus {
             blocked: 0,
             uploaded: 0,
             failed: 0,
+            dropped: 0,
             wifi_snapshot: None,
             bluetooth_snapshot: None,
             cell_snapshot: None,
@@ -627,7 +631,10 @@ impl RuntimeSupervisor {
                                 // Keep the rebuildable state cache small during
                                 // long-running operation: prune acknowledged and
                                 // cancelled upload rows older than 24 hours.
-                                if let Err(error) = store.cleanup_state_cache(Duration::from_secs(24 * 3600)) {
+                                if let Err(error) = store.cleanup_state_cache(
+                                    Duration::from_secs(24 * 3600),
+                                    usize::try_from(current_config.max_queue_size).unwrap_or(usize::MAX),
+                                ) {
                                     eprintln!("runtime state cache cleanup failed: {error}");
                                 }
                             }
@@ -689,6 +696,7 @@ impl RuntimeSupervisor {
                                 snapshot.blocked = snapshot.servers.iter().map(|s| s.blocked).sum();
                                 snapshot.uploaded = snapshot.servers.iter().map(|s| s.uploaded).sum();
                                 snapshot.failed = snapshot.servers.iter().map(|s| s.failed).sum();
+                                snapshot.dropped = dispatcher.evicted_total();
                                 snapshot.wifi_snapshot = wifi_snapshot.clone();
                                 snapshot.bluetooth_snapshot = bluetooth_snapshot.clone();
                                 snapshot.cell_snapshot = cell_snapshot.clone();
@@ -821,6 +829,7 @@ impl Runtime {
             blocked: self.queue.blocked_count()?,
             uploaded: self.uploaded,
             failed: self.failed,
+            dropped: self.store.evicted_total(),
             wifi_snapshot: None,
             bluetooth_snapshot: None,
             cell_snapshot: None,

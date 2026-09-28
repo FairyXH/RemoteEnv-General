@@ -146,6 +146,7 @@ impl UploadDispatcher {
         }
         let mut normalized = envelope.clone();
         normalized.normalize_for_transport();
+        let max_pending = usize::try_from(config.max_queue_size).unwrap_or(usize::MAX);
         let mut created = 0;
         for target in targets {
             // Delivery identity follows the target token; event sequence remains global.
@@ -156,22 +157,30 @@ impl UploadDispatcher {
                 target_envelope.device_id = target.device_id.clone();
                 target_envelope
             };
-            if self.store.enqueue_target(&target.id, &target_envelope)? {
+            if self
+                .store
+                .enqueue_target(&target.id, &target_envelope, max_pending)?
+                .inserted
+            {
                 created += 1;
             }
         }
         Ok(created)
     }
 
+    /// Claims the oldest pending delivery for `server_id`. The store performs
+    /// the select and the `in_flight` transition in one O(1) statement; a
+    /// separate select-then-claim pair is not required.
     pub fn claim_next(
         &self,
         server_id: &str,
     ) -> Result<Option<(i64, EnvironmentEnvelope)>, DispatcherError> {
-        let Some((id, envelope)) = self.store.pending_target(server_id)?.into_iter().next() else {
-            return Ok(None);
-        };
-        self.store.claim_target(server_id, id)?;
-        Ok(Some((id, envelope)))
+        Ok(self.store.claim_next_target(server_id)?)
+    }
+
+    /// Cumulative count of pending deliveries evicted by the backlog cap.
+    pub fn evicted_total(&self) -> u64 {
+        self.store.evicted_total()
     }
 
     pub fn acknowledge(
@@ -200,7 +209,7 @@ impl UploadDispatcher {
         &self,
         server_id: &str,
         device_id: &str,
-    ) -> Result<(), DispatcherError> {
+    ) -> Result<usize, DispatcherError> {
         Ok(self
             .store
             .cancel_target_except_device(server_id, device_id)?)

@@ -874,14 +874,23 @@ fn get_state_info(state: State<'_, AppState>) -> StateInfoView {
     }
 }
 
-/// Manually prunes acknowledged/cancelled upload cache rows older than 24 hours
-/// and compacts the state cache database. User configuration is never touched.
+/// Manually prunes acknowledged/cancelled upload cache rows older than 24 hours,
+/// caps the retained history to the configured `max_queue_size` per target, and
+/// compacts the state cache database. User configuration is never touched.
 /// If the state cache is unreadable it is deleted and rebuilt automatically.
 #[tauri::command]
 fn cleanup_state_cache(state: State<'_, AppState>) -> Result<CleanupStateCacheResult, String> {
     let store = open_store(&state.state_path, &state.state_cache_path)?;
+    let max_queue_size = store
+        .load_config()
+        .map_err(user_error)?
+        .unwrap_or_default()
+        .max_queue_size;
     let removed = store
-        .cleanup_state_cache(std::time::Duration::from_secs(24 * 3600))
+        .cleanup_state_cache(
+            std::time::Duration::from_secs(24 * 3600),
+            usize::try_from(max_queue_size).unwrap_or(usize::MAX),
+        )
         .map_err(user_error)?;
     Ok(CleanupStateCacheResult {
         removed_rows: removed,

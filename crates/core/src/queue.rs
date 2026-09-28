@@ -74,11 +74,9 @@ impl UploadQueue {
             .operation_lock
             .lock()
             .map_err(|_| QueueError::State(StateError::Poisoned))?;
-        let mut items = self.store.pending()?;
-        let Some((id, envelope)) = items.drain(..).next() else {
+        let Some((id, envelope)) = self.store.next_pending()? else {
             return Ok(None);
         };
-        self.store.claim(id)?;
         Ok(Some(QueuedEnvelope { id, envelope }))
     }
     pub fn acknowledge(&self, item: &QueuedEnvelope) -> Result<(), QueueError> {

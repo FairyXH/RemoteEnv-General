@@ -26,9 +26,8 @@ fn reopening_config_preserves_in_flight_delivery_and_sequence() {
         1_700_000_000_000,
         serde_json::json!({"mock": true}),
     );
-    store.enqueue_target("a", &envelope).unwrap();
-    let (id, _) = store.pending_target("a").unwrap().remove(0);
-    store.claim_target("a", id).unwrap();
+    store.enqueue_target("a", &envelope, 100).unwrap();
+    store.claim_next_target("a").unwrap().unwrap();
     for _ in 0..3 {
         let reopened = StateStore::open(&path, &cache).unwrap();
         assert_eq!(
@@ -38,7 +37,7 @@ fn reopening_config_preserves_in_flight_delivery_and_sequence() {
                 .as_deref(),
             Some("in_flight")
         );
-        assert!(reopened.pending_target("a").unwrap().is_empty());
+        assert!(reopened.claim_next_target("a").unwrap().is_none());
     }
 }
 
